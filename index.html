@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rent Tracker</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #1f2937; background: #f3f5f8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; }
+    main { max-width: 1000px; margin: auto; }
+    h1 { margin-bottom: 4px; }
+    .muted { color: #64748b; margin-top: 0; }
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 20px 0; }
+    .card, section { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; }
+    .card strong { display: block; font-size: 1.4rem; margin-top: 6px; }
+    .forms { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    h2 { font-size: 1.1rem; margin: 0 0 12px; }
+    label { display: block; font-size: .9rem; margin: 10px 0 4px; }
+    input, select, button { font: inherit; padding: 9px 10px; border-radius: 8px; }
+    input, select { width: 100%; border: 1px solid #cbd5e1; background: white; }
+    button { border: 0; background: #2563eb; color: white; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button.delete { background: #fee2e2; color: #991b1b; padding: 6px 9px; }
+    button.delete:hover { background: #fecaca; }
+    .submit { margin-top: 14px; width: 100%; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; }
+    th { color: #64748b; font-size: .85rem; }
+    .status { font-weight: 600; }
+    .paid { color: #15803d; }
+    .partial { color: #b45309; }
+    .due { color: #b91c1c; }
+    .empty { color: #64748b; padding: 12px 0; }
+    .section-gap { margin-top: 16px; }
+    @media (max-width: 650px) {
+      body { padding: 14px; }
+      .cards { grid-template-columns: 1fr; }
+      .forms { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Rent Tracker</h1>
+  <p class="muted">Track renters, monthly rent, and payment records.</p>
+
+  <div class="cards">
+    <div class="card">Monthly rent expected<strong id="expected">0.00</strong></div>
+    <div class="card">Received this month<strong id="received">0.00</strong></div>
+    <div class="card">Still due this month<strong id="outstanding">0.00</strong></div>
+  </div>
+
+  <div class="forms">
+    <section>
+      <h2>Add a renter</h2>
+      <form id="tenantForm">
+        <label for="tenantName">Renter name</label>
+        <input id="tenantName" required maxlength="80" placeholder="e.g. Jordan Lee">
+
+        <label for="unit">Room or unit</label>
+        <input id="unit" maxlength="80" placeholder="e.g. Unit 2">
+
+        <label for="rent">Monthly rent</label>
+        <input id="rent" type="number" min="0.01" step="0.01" required placeholder="e.g. 1200">
+
+        <button class="submit" type="submit">Add renter</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Record a payment</h2>
+      <form id="paymentForm">
+        <label for="payer">Renter</label>
+        <select id="payer" required></select>
+
+        <label for="amount">Amount</label>
+        <input id="amount" type="number" min="0.01" step="0.01" required placeholder="e.g. 600">
+
+        <label for="paymentDate">Payment date</label>
+        <input id="paymentDate" type="date" required>
+
+        <label for="method">Payment method</label>
+        <select id="method">
+          <option>Cash</option>
+          <option>Bank transfer</option>
+          <option>Card</option>
+          <option>Other</option>
+        </select>
+
+        <button class="submit" type="submit">Save payment</button>
+      </form>
+    </section>
+  </div>
+
+  <section class="section-gap">
+    <h2>Renters — current month</h2>
+    <div class="table-wrap" id="tenantTable"></div>
+  </section>
+
+  <section class="section-gap">
+    <h2>Payment history</h2>
+    <div class="table-wrap" id="paymentTable"></div>
+  </section>
+</main>
+
+<script>
+  const STORAGE_KEY = "simpleRentTracker_v1";
+  const today = new Date();
+  const localDate = [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0")
+  ].join("-");
+
+  let data;
+  try {
+    data = JSON.parse(localStorage.getItem(STORAGE_KEY)) || { tenants: [], payments: [] };
+  } catch {
+    data = { tenants: [], payments: [] };
+  }
+
+  const id = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()));
+  const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+  const money = value => Number(value || 0).toLocaleString(undefined, {
+    minimumFractionDigits: 2, maximumFractionDigits: 2
+  });
+  const monthNow = () => localDate.slice(0, 7);
+  const save = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+
+  document.getElementById("paymentDate").value = localDate;
+
+  function render() {
+    const month = monthNow();
+    const currentPayments = data.payments.filter(p => p.date.startsWith(month));
+    const expected = data.tenants.reduce((sum, t) => sum + Number(t.rent), 0);
+    const received = currentPayments.reduce((sum, p) => sum + Number(p.amount), 0);
+
+    document.getElementById("expected").textContent = money(expected);
+    document.getElementById("received").textContent = money(received);
+    document.getElementById("outstanding").textContent = money(
+      data.tenants.reduce((sum, t) => {
+        const paid = currentPayments
+          .filter(p => p.tenantId === t.id)
+          .reduce((total, p) => total + Number(p.amount), 0);
+        return sum + Math.max(0, Number(t.rent) - paid);
+      }, 0)
+    );
+
+    const payer = document.getElementById("payer");
+    payer.innerHTML = data.tenants.length
+      ? data.tenants.map(t => `<option value="${esc(t.id)}">${esc(t.name)}${t.unit ? " — " + esc(t.unit) : ""}</option>`).join("")
+      : `<option value="">Add a renter first</option>`;
+    payer.disabled = data.tenants.length === 0;
+
+    const tenantTable = document.getElementById("tenantTable");
+    if (!data.tenants.length) {
+      tenantTable.innerHTML = `<p class="empty">No renters added yet.</p>`;
+    } else {
+      tenantTable.innerHTML = `<table>
+        <thead><tr><th>Renter</th><th>Monthly rent</th><th>Paid this month</th><th>Remaining</th><th>Status</th><th></th></tr></thead>
+        <tbody>${data.tenants.map(t => {
+          const paid = currentPayments
+            .filter(p => p.tenantId === t.id)
+            .reduce((sum, p) => sum + Number(p.amount), 0);
+          const remaining = Math.max(0, Number(t.rent) - paid);
+          const status = remaining === 0 ? "Paid" : paid > 0 ? "Partial" : "Due";
+          const className = remaining === 0 ? "paid" : paid > 0 ? "partial" : "due";
+          return `<tr>
+            <td>${esc(t.name)}${t.unit ? `<br><span class="muted">${esc(t.unit)}</span>` : ""}</td>
+            <td>${money(t.rent)}</td><td>${money(paid)}</td><td>${money(remaining)}</td>
+            <td class="status ${className}">${status}</td>
+            <td><button class="delete" data-delete-tenant="${esc(t.id)}" type="button">Delete</button></td>
+          </tr>`;
+        }).join("")}</tbody></table>`;
+    }
+
+    const paymentTable = document.getElementById("paymentTable");
+    const sorted = [...data.payments].sort((a, b) => b.date.localeCompare(a.date));
+    if (!sorted.length) {
+      paymentTable.innerHTML = `<p class="empty">No payments recorded yet.</p>`;
+    } else {
+      paymentTable.innerHTML = `<table>
+        <thead><tr><th>Date</th><th>Renter</th><th>Amount</th><th>Method</th><th></th></tr></thead>
+        <tbody>${sorted.map(p => {
+          const tenant = data.tenants.find(t => t.id === p.tenantId);
+          return `<tr>
+            <td>${esc(p.date)}</td><td>${esc(tenant ? tenant.name : "Deleted renter")}</td>
+            <td>${money(p.amount)}</td><td>${esc(p.method)}</td>
+            <td><button class="delete" data-delete-payment="${esc(p.id)}" type="button">Delete</button></td>
+          </tr>`;
+        }).join("")}</tbody></table>`;
+    }
+  }
+
+  document.getElementById("tenantForm").addEventListener("submit", event => {
+    event.preventDefault();
+    const name = document.getElementById("tenantName").value.trim();
+    const unit = document.getElementById("unit").value.trim();
+    const rent = Number(document.getElementById("rent").value);
+    if (!name || rent <= 0) return;
+
+    data.tenants.push({ id: id(), name, unit, rent });
+    save();
+    event.target.reset();
+    render();
+  });
+
+  document.getElementById("paymentForm").addEventListener("submit", event => {
+    event.preventDefault();
+    const tenantId = document.getElementById("payer").value;
+    const amount = Number(document.getElementById("amount").value);
+    const date = document.getElementById("paymentDate").value;
+    const method = document.getElementById("method").value;
+    if (!tenantId || amount <= 0 || !date) return;
+
+    data.payments.push({ id: id(), tenantId, amount, date, method });
+    save();
+    event.target.reset();
+    document.getElementById("paymentDate").value = localDate;
+    render();
+  });
+
+  document.addEventListener("click", event => {
+    const tenantId = event.target.dataset.deleteTenant;
+    const paymentId = event.target.dataset.deletePayment;
+
+    if (tenantId && confirm("Delete this renter and their payment records?")) {
+      data.tenants = data.tenants.filter(t => t.id !== tenantId);
+      data.payments = data.payments.filter(p => p.tenantId !== tenantId);
+      save();
+      render();
+    }
+
+    if (paymentId && confirm("Delete this payment record?")) {
+      data.payments = data.payments.filter(p => p.id !== paymentId);
+      save();
+      render();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>
